@@ -21,7 +21,7 @@ MINIMAL_PAYLOAD = {
     "cluster_login": "user@cluster",
     "ssh_config_file": "/dev/null",
     "ssh_options": ["-o", "BatchMode=yes"],
-    "job_folder": "project_001",
+    "run_id": "project_001",
     "remote_workdir": "/remote/work/project_001",
     "artifact_paths": ["outputs/"],
     "jobs": [
@@ -59,7 +59,7 @@ class LoadTrackingPayloadTests(unittest.TestCase):
         self.assertEqual(payload.rsync_login, "user@cluster")
         self.assertEqual(payload.ssh_config_file, "/dev/null")
         self.assertEqual(payload.ssh_options, ["-o", "BatchMode=yes"])
-        self.assertEqual(payload.job_folder, "project_001")
+        self.assertEqual(payload.run_id, "project_001")
         self.assertEqual(payload.remote_workdir, "/remote/work/project_001")
         self.assertEqual(payload.artifact_paths, ["outputs/"])
         self.assertEqual(len(payload.jobs), 2)
@@ -133,13 +133,43 @@ class LoadTrackingPayloadTests(unittest.TestCase):
         self.assertEqual(len(payload.jobs), 1)
         self.assertEqual(payload.jobs[0].job_name, "train")
 
-    def test_ssh_options_sanitized_from_non_list(self) -> None:
+    def test_missing_or_invalid_run_identity_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            data = {"cluster_login": "u@h", "ssh_options": None, "jobs": []}
-            path = write_tracking_file(Path(tmpdir) / "jobs.json", data)
-            payload = load_tracking_payload(path)
+            path = Path(tmpdir) / "jobs.json"
+            for run_id in (None, "", "..", "../outside", 42):
+                with self.subTest(run_id=run_id):
+                    data = {**MINIMAL_PAYLOAD, "run_id": run_id}
+                    path.write_text(json.dumps(data))
+                    with self.assertRaisesRegex(TrackingError, "run_id"):
+                        load_tracking_payload(path)
+            data = dict(MINIMAL_PAYLOAD)
+            del data["run_id"]
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(TrackingError, "run_id"):
+                load_tracking_payload(path)
 
-        self.assertEqual(payload.ssh_options, [])
+    def test_duplicate_obsolete_run_identity_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = write_tracking_file(
+                Path(tmpdir) / "jobs.json",
+                {**MINIMAL_PAYLOAD, "job_folder": "project_001"},
+            )
+            with self.assertRaisesRegex(TrackingError, "obsolete 'job_folder'"):
+                load_tracking_payload(path)
+
+    def test_scalar_list_fields_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "jobs.json"
+            for field in ("ssh_options", "artifact_paths", "artifacts", "requires"):
+                with self.subTest(field=field):
+                    data = {**MINIMAL_PAYLOAD, "jobs": [{"job_name": "train", "job_id": "1"}]}
+                    if field in {"artifacts", "requires"}:
+                        data["jobs"][0][field] = "obsolete-scalar"
+                    else:
+                        data[field] = "obsolete-scalar"
+                    path.write_text(json.dumps(data))
+                    with self.assertRaisesRegex(TrackingError, field):
+                        load_tracking_payload(path)
 
 
 class FilterJobsTests(unittest.TestCase):
@@ -166,23 +196,27 @@ class FilterJobsTests(unittest.TestCase):
 class ResolveTrackingFileTests(unittest.TestCase):
     def test_explicit_path_returned_if_exists(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "custom.json"
-            path.write_text("{}", encoding="utf-8")
+            path = write_tracking_file(Path(tmpdir) / "custom.json", MINIMAL_PAYLOAD)
             result = resolve_tracking_file(str(path))
             self.assertEqual(result, path)
 
-    def test_explicit_path_returns_none_if_missing(self) -> None:
-        result = resolve_tracking_file("/nonexistent/custom.json")
-        self.assertIsNone(result)
+    def test_explicit_missing_path_is_rejected(self) -> None:
+        with self.assertRaisesRegex(TrackingError, "Cannot read tracking file"):
+            resolve_tracking_file("/nonexistent/custom.json")
 
     def test_named_latest_directory_and_tracking_path_resolve_same_run(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(temporary.name)
-        self.assertIsNone(resolve_tracking_file(None))
+        with self.assertRaisesRegex(TrackingError, "latest run pointer"):
+            resolve_tracking_file(None)
         path = write_tracking_file(
             Path("slurm_output/run_001/jobs.json"), {"run_id": "run_001"}
+        )
+        atomic_write_json(
+            Path("slurm_output/latest_run.json"),
+            {"tracking_file": "run_001/jobs.json"},
         )
         for selector in (
             "run_001",
@@ -193,6 +227,53 @@ class ResolveTrackingFileTests(unittest.TestCase):
         ):
             with self.subTest(selector=selector):
                 self.assertEqual(resolve_tracking_file(selector), path)
+
+    def test_latest_requires_valid_contained_pointer_and_never_chooses_mtime(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.addCleanup(os.chdir, Path.cwd())
+            os.chdir(tmpdir)
+            first = write_tracking_file(
+                Path("slurm_output/first/jobs.json"), {"run_id": "first"}
+            )
+            write_tracking_file(
+                Path("slurm_output/newer/jobs.json"), {"run_id": "newer"}
+            )
+            pointer = Path("slurm_output/latest_run.json")
+            with self.assertRaisesRegex(TrackingError, "latest run pointer"):
+                resolve_tracking_file("latest")
+            for contents in (
+                "not json",
+                "[]",
+                "{}",
+                '{"tracking_file": "../jobs.json"}',
+                '{"tracking_file": "/outside/jobs.json"}',
+                '{"tracking_file": "first/../newer/jobs.json"}',
+                '{"tracking_file": "first/plan.json"}',
+                '{"tracking_file": "missing/jobs.json"}',
+                json.dumps({"tracking_file": "first\x00/jobs.json"}),
+            ):
+                with self.subTest(contents=contents):
+                    pointer.write_text(contents)
+                    with self.assertRaises(TrackingError):
+                        resolve_tracking_file("latest")
+            pointer.write_bytes(b"\xff")
+            with self.assertRaisesRegex(TrackingError, "latest run pointer"):
+                resolve_tracking_file("latest")
+            atomic_write_json(pointer, {"tracking_file": "first/jobs.json"})
+            self.assertEqual(resolve_tracking_file("latest"), first)
+
+    def test_latest_pointer_cannot_follow_symlink_outside_tracking_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.addCleanup(os.chdir, Path.cwd())
+            os.chdir(tmpdir)
+            outside = write_tracking_file(Path("outside/jobs.json"), {"run_id": "outside"})
+            Path("slurm_output").mkdir()
+            Path("slurm_output/link").symlink_to(outside.parent.resolve(), target_is_directory=True)
+            atomic_write_json(
+                Path("slurm_output/latest_run.json"), {"tracking_file": "link/jobs.json"}
+            )
+            with self.assertRaisesRegex(TrackingError, "escapes"):
+                resolve_tracking_file("latest")
 
 
 class AtomicTrackingTests(unittest.TestCase):

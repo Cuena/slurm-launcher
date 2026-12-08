@@ -10,25 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from launcher import execution
-from tests.helpers import LocalScheduler, write_tracking_file
-
-
-FULL_TRACKING_PAYLOAD = {
-    "cluster_login": "user@cluster",
-    "rsync_login": "user@transfer",
-    "job_folder": "project_001",
-    "remote_workdir": "/remote/work/project_001",
-    "artifact_paths": ["outputs/model.ckpt"],
-    "jobs": [
-        {
-            "job_name": "train",
-            "job_id": "12345",
-            "stdout": "/logs/train.out",
-            "stderr": "/logs/train.err",
-        },
-        {"job_name": "eval", "job_id": "12346", "stdout": "/logs/eval.out"},
-    ],
-}
+from tests.helpers import LocalScheduler
 
 
 class FrozenExecutionTests(unittest.TestCase):
@@ -93,6 +75,44 @@ class FrozenExecutionTests(unittest.TestCase):
         self.assertEqual(
             json.loads(tracking.read_text())["jobs"][0]["state"], "submitted"
         )
+
+    def test_latest_submit_uses_pointer_to_live_tracking_not_duplicated_payload(self) -> None:
+        tracking = self.stage(only=["train"])
+        pointer = tracking.parent.parent / "latest_run.json"
+        self.assertEqual(
+            json.loads(pointer.read_text()),
+            {"tracking_file": f"{tracking.parent.name}/jobs.json"},
+        )
+        self.assertNotIn("job_folder", json.loads(tracking.read_text()))
+        self.assertNotIn("job_folder", self.payload())
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
+        self.assertEqual(
+            execution.do_submit(argparse.Namespace(run="latest", json=True)), 0
+        )
+        self.assertEqual(json.loads(tracking.read_text())["jobs"][0]["job_id"], "7001")
+        self.assertEqual(
+            json.loads(pointer.read_text()),
+            {"tracking_file": f"{tracking.parent.name}/jobs.json"},
+        )
+        self.assertEqual(
+            execution.do_submit(argparse.Namespace(run="latest", json=True)), 1
+        )
+        self.assertEqual(self.cluster.job_ids(), ["7001"])
+
+    def test_invalid_tracking_identity_cannot_dispatch(self) -> None:
+        tracking = self.stage(only=["train"])
+        payload = json.loads(tracking.read_text())
+        for run_id in (None, "another-run"):
+            with self.subTest(run_id=run_id):
+                payload["run_id"] = run_id
+                tracking.write_text(json.dumps(payload))
+                self.assertEqual(
+                    execution.do_submit(argparse.Namespace(run=str(tracking), json=True)),
+                    1,
+                )
+                self.assertIn("run ID" if run_id else "run_id", self.payload()["error"])
+                self.assertEqual(self.cluster.job_ids(), [])
 
     def test_partial_acknowledgment_is_durable_before_next_dispatch(self) -> None:
         tracking = self.stage()
@@ -192,7 +212,7 @@ class FrozenExecutionTests(unittest.TestCase):
 
     def test_relocated_bundle_receives_acknowledgment_under_selected_lock(self) -> None:
         tracking = self.stage(only=["train"])
-        latest = tracking.parent.parent / "latest_jobs.json"
+        latest = tracking.parent.parent / "latest_run.json"
         original_latest = latest.read_bytes()
         recovery = self.root / "recovery" / "recovered-bundle"
         recovery.parent.mkdir()
@@ -266,19 +286,19 @@ class FrozenExecutionTests(unittest.TestCase):
         submitted_path = Path(json.loads(tracking.read_text())["jobs"][0]["remote_sbatch"])
         self.assertEqual(submitted_path.read_bytes(), script)
 
-    def test_legacy_tracking_cannot_submit(self) -> None:
-        tracking = write_tracking_file(
-            self.root / "legacy/jobs.json", FULL_TRACKING_PAYLOAD
-        )
+    def test_missing_plan_cannot_submit(self) -> None:
+        tracking = self.stage(only=["train"])
+        (tracking.parent / "plan.json").unlink()
         self.assertEqual(
             execution.do_submit(argparse.Namespace(run=str(tracking), json=True)), 1
         )
+        self.assertIn("no frozen plan", self.payload()["error"])
+        self.assertEqual(self.cluster.job_ids(), [])
 
-    def test_obsolete_plan_is_readable_but_cannot_dispatch(self) -> None:
+    def test_unsupported_plan_version_cannot_dispatch(self) -> None:
         tracking = self.stage(only=["train"])
         plan_path = tracking.parent / "plan.json"
         plan = json.loads(plan_path.read_text())
-        plan["settings"]["local_artifact_root"] = "/obsolete/default"
         for version in (1, 2):
             with self.subTest(version=version):
                 plan["version"] = version
@@ -288,6 +308,7 @@ class FrozenExecutionTests(unittest.TestCase):
                     1,
                 )
                 self.assertFalse(self.payload()["ok"])
+                self.assertIn("Unsupported frozen run plan version", self.payload()["error"])
                 self.assertEqual(self.cluster.job_ids(), [])
                 self.assertEqual(
                     json.loads(tracking.read_text())["jobs"][0]["state"], "planned"

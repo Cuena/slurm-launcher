@@ -27,7 +27,6 @@ def resolve_config_path(
         return candidate if candidate.is_file() else None
     candidates = [
         Path(".slurm/remote_launcher_config.mn5.py"),
-        Path("remote_launcher_config.py"),
         *(extra_candidates or []),
     ]
     return next((path for path in candidates if path.is_file()), None)
@@ -135,11 +134,6 @@ def build_settings(
 
     venv_python = getattr(config, "VENV_PYTHON_EXECUTABLE", None)
     singularity_image = getattr(config, "SINGULARITY_IMAGE_PATH", None)
-    if hasattr(config, "SINGULARITY_EXTRA_ARGS"):
-        raise ValueError(
-            "ERROR: SINGULARITY_EXTRA_ARGS was removed. "
-            "Rename it to SINGULARITY_EXEC_FLAGS."
-        )
     singularity_exec_flags = [
         str(arg) for arg in getattr(config, "SINGULARITY_EXEC_FLAGS", [])
     ]
@@ -198,6 +192,7 @@ def build_settings(
         runtime_mode=runtime_mode,
         singularity_image_path=(str(singularity_image) if singularity_image else None),
         singularity_exec_flags=singularity_exec_flags,
+        singularity_image_sha256=getattr(config, "SINGULARITY_IMAGE_SHA256", None),
         artifact_paths=artifact_paths,
         require_clean_git=require_clean_git,
         sync_symlinks=sync_symlinks,
@@ -247,21 +242,12 @@ def coerce_job(entry: Any) -> JobSpec:
         name = entry.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ValueError("Each job must define a nonempty string name.")
-        if "python" in entry:
-            raise ValueError(
-                f"Job '{name}' uses unsupported key 'python'. "
-                "Use a single explicit 'command' string or python_job()."
-            )
-        if "script" in entry or "entrypoint" in entry:
-            raise ValueError(
-                f"Job '{name}' uses unsupported keys ('script'/'entrypoint'). "
-                "Use a single explicit 'command' string or python_job()."
-            )
-        if "args" in entry or "shell" in entry or "interpreter" in entry:
-            raise ValueError(
-                f"Job '{name}' uses unsupported keys ('args'/'shell'/'interpreter'). "
-                "Use a single explicit 'command' string or python_job()."
-            )
+        unknown = entry.keys() - {
+            "name", "command", "sbatch_file", "sbatch_args", "env",
+            "sbatch", "setup", "artifacts", "requires",
+        }
+        if unknown:
+            raise ValueError(f"Job '{name}' has unknown fields: {sorted(unknown)}.")
         command_value = entry.get("command")
         script_value = entry.get("sbatch_file")
         has_command = command_value is not None and bool(str(command_value).strip())
@@ -379,6 +365,13 @@ def validate_settings(settings: LauncherSettings) -> None:
         paths.append(("SINGULARITY_IMAGE_PATH", settings.singularity_image_path))
     for label, path in paths:
         fail_if_not_absolute(label, path)
+    digest = settings.singularity_image_sha256
+    if digest is not None and (
+        not isinstance(digest, str)
+        or len(digest) != 64
+        or any(character not in "0123456789abcdefABCDEF" for character in digest)
+    ):
+        raise ValueError("SINGULARITY_IMAGE_SHA256 must be 64 hexadecimal characters.")
     prefix = settings.project_prefix
     if not isinstance(prefix, str) or not prefix or Path(prefix).name != prefix:
         raise ValueError("PROJECT_NAME must be a nonempty path component.")

@@ -47,7 +47,12 @@ from .core import (
     write_job_tracking_file,
 )
 from .preflight import run_preflight
-from .tracking import atomic_write, atomic_write_json, resolve_run_directory
+from .tracking import (
+    atomic_write,
+    atomic_write_json,
+    load_tracking_payload,
+    resolve_run_directory,
+)
 
 err_console = Console(stderr=True)
 
@@ -94,7 +99,6 @@ def _context(
 ) -> None:
     payload.update(
         run_id=paths.job_folder,
-        job_folder=paths.job_folder,
         cluster_login=settings.cluster_login,
         rsync_login=settings.rsync_login or settings.cluster_login,
         workspace_mode=settings.workspace_mode,
@@ -161,12 +165,12 @@ def _load_plan(args: Any) -> tuple[LauncherSettings, RemotePaths, dict[str, Any]
     plan_path = run_dir / "plan.json"
     if not plan_path.is_file():
         raise ValueError(
-            "This run has no frozen plan. Legacy tracking is readable, but cannot be submitted; stage a new run."
+            "This run has no frozen plan. Stage a new run with this launcher."
         )
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     if not isinstance(plan, dict) or plan.get("version") != 3:
         raise ValueError(
-            "Unsupported frozen run plan version. Stage a new run with this launcher; legacy tracking remains readable."
+            "Unsupported frozen run plan version. Stage a new run with this launcher."
         )
     if not isinstance(plan.get("jobs"), list) or not plan["jobs"]:
         raise ValueError("Frozen plan must contain at least one job.")
@@ -187,6 +191,8 @@ def _load_plan(args: Any) -> tuple[LauncherSettings, RemotePaths, dict[str, Any]
         or paths.job_folder in {".", ".."}
     ):
         raise ValueError("Invalid run ID in frozen plan.")
+    if load_tracking_payload(run_dir / "jobs.json").run_id != paths.job_folder:
+        raise ValueError("Tracking run ID does not match the frozen plan.")
     if any(
         not isinstance(path, str) or not path.startswith("/")
         for path in (paths.workdir, paths.logdir, paths.slurm_output_dir)

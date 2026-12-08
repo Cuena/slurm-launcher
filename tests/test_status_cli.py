@@ -1,6 +1,9 @@
 """Reject mixed identities before accessing the cluster."""
 
+import contextlib
 import io
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -57,3 +60,39 @@ class StatusSelectionTests(unittest.TestCase):
             [(task["job_id"], task["derived_state"]) for task in parent["tasks"]],
             [("123_0", "DONE"), ("123_1", "FAILED")],
         )
+
+    def test_current_run_commands_report_missing_or_corrupt_latest_pointer(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            previous_cwd = Path.cwd()
+            self.addCleanup(os.chdir, previous_cwd)
+            os.chdir(root)
+            tracking = root / "slurm_output/run/jobs.json"
+            tracking.parent.mkdir(parents=True)
+            tracking.write_text(
+                json.dumps({"run_id": "run", "cluster_login": "fixture", "jobs": []})
+            )
+            pointer = tracking.parent.parent / "latest_run.json"
+            for contents in (None, "not json", "{}"):
+                if contents is not None:
+                    pointer.write_text(contents)
+                for command in (
+                    ["status"],
+                    ["logs"],
+                    ["summary"],
+                    ["artifacts", "list"],
+                    ["download-logs"],
+                    ["submit"],
+                    ["preflight"],
+                ):
+                    with self.subTest(contents=contents, command=command):
+                        output = io.StringIO()
+                        with (
+                            contextlib.redirect_stdout(output),
+                            contextlib.redirect_stderr(io.StringIO()),
+                        ):
+                            result = main([*command, "--run", "latest", "--json"])
+                        self.assertEqual(result, 1)
+                        payload = json.loads(output.getvalue())
+                        self.assertFalse(payload["ok"])
+                        self.assertIn("latest run pointer", payload["error"])

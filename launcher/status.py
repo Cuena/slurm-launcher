@@ -469,16 +469,8 @@ def run_status(
     if job_id and cluster_login:
         jobs = [JobRecord(job_name="", job_id=job_id)]
     else:
-        resolved_tracking = resolve_tracking_file(tracking_file)
-        if resolved_tracking is None:
-            message = "Run not found. Pass --run ID, a tracking path, or latest."
-            if json_output:
-                console.print_json(data={"ok": False, "error": message})
-            else:
-                err_console.print(f"ERROR: {message}", style="bold red")
-            return 1
-
         try:
+            resolved_tracking = resolve_tracking_file(tracking_file)
             payload = load_tracking_payload(resolved_tracking)
         except Exception as exc:
             message = f"Cannot load tracking file: {exc}"

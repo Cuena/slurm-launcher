@@ -14,8 +14,6 @@ console = Console()
 def run_summary(args: Namespace) -> int:
     try:
         tracking_file = resolve_tracking_file(args.run)
-        if tracking_file is None:
-            raise TrackingError("Run not found. Pass --run ID or a tracking path.")
         tracked = load_tracking_payload(tracking_file)
         if not tracked.cluster_login:
             raise TrackingError("Run has no saved cluster login.")
@@ -27,7 +25,7 @@ def run_summary(args: Namespace) -> int:
         )
         result = {
             "ok": status.ok,
-            "run_id": tracked.job_folder,
+            "run_id": tracked.run_id,
             "tracking_file": str(tracking_file),
             "cluster_login": tracked.cluster_login,
             "remote_workdir": tracked.remote_workdir,

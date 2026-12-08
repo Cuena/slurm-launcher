@@ -294,14 +294,8 @@ def run_artifacts(
     dry_run: bool = False,
     json_output: bool = False,
 ) -> int:
-    tracking_path = resolve_tracking_file(tracking_file)
-    if tracking_path is None:
-        return _emit_error(
-            "Run not found. Pass --run ID, a tracking path, or latest.",
-            json_output=json_output,
-        )
-
     try:
+        tracking_path = resolve_tracking_file(tracking_file)
         payload = load_tracking_payload(tracking_path)
     except TrackingError as exc:
         return _emit_error(f"Cannot load tracking file: {exc}", json_output=json_output)
@@ -322,7 +316,7 @@ def run_artifacts(
             if output_dir
             else Path("slurm_output")
             / "downloaded_artifacts"
-            / destination_component(payload.job_folder, "tracked job folder")
+            / destination_component(payload.run_id, "run ID")
         )
     except ValueError as exc:
         return _emit_error(str(exc), json_output=json_output)

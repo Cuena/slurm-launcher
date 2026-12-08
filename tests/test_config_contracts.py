@@ -60,6 +60,8 @@ class ConfigurationContractTests(unittest.TestCase):
             ("[{'name': '../train', 'command': 'true'}]", "/work",
              ("validate", "render", "stage", "run"), 1),
             ("[{'command': 'true'}]", "/work", ("validate", "render"), 1),
+            ("[{'name': 'train', 'command': 'true', 'artifcats': ['outputs/metrics.json']}]",
+             "/work", ("validate", "render", "stage", "run"), 1),
             ("[{'name': 'train', 'command': 'true'}]", "relative", ("run",), 1),
         ):
             for command in commands:
@@ -79,6 +81,53 @@ class ConfigurationContractTests(unittest.TestCase):
                     self.assertEqual(json.loads(result.stdout)["ok"], expected == 0)
                     self.assertFalse(marker.exists())
                     self.assertFalse((self.root / "slurm_output").exists())
+
+    def test_image_digest_is_optional_but_any_supplied_value_must_be_sha256(self) -> None:
+        for setting, valid in (
+            ("", True), ("SINGULARITY_IMAGE_SHA256 = None\n", True),
+            (f"SINGULARITY_IMAGE_SHA256 = {'a' * 64!r}\n", True),
+            (f"SINGULARITY_IMAGE_SHA256 = {'ABCDEF01' * 8!r}\n", True),
+            ("SINGULARITY_IMAGE_SHA256 = ''\n", False),
+            (f"SINGULARITY_IMAGE_SHA256 = {'a' * 63!r}\n", False),
+            (f"SINGULARITY_IMAGE_SHA256 = {'g' * 64!r}\n", False),
+            (f"SINGULARITY_IMAGE_SHA256 = {' ' + 'a' * 64!r}\n", False),
+            ("SINGULARITY_IMAGE_SHA256 = 123\n", False),
+        ):
+            with self.subTest(setting=setting):
+                self.configure(
+                    "[{'name': 'train', 'command': 'true'}]",
+                    extra="RUNTIME_MODE = 'singularity'\n"
+                    "SINGULARITY_IMAGE_PATH = '/cluster-only/image.sif'\n" + setting,
+                )
+                result = self.invoke("validate", "--config", str(self.config), "--json")
+                self.assertEqual(result.returncode, 0 if valid else 1, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["ok"], valid)
+                if not valid:
+                    self.assertIn("SINGULARITY_IMAGE_SHA256", result.stdout + result.stderr)
+                self.assertFalse((self.root / "slurm_output").exists())
+
+    def test_local_image_previews_do_not_require_singularity_or_read_the_image(self) -> None:
+        marker = self.root / "unexpected-image-probe"
+        for name in ("singularity", "sha256sum"):
+            trap = self.bin / name
+            trap.write_text(
+                f"#!/bin/sh\nprintf invoked > '{marker}'\nexit 96\n",
+                encoding="utf-8",
+            )
+            trap.chmod(0o755)
+        self.configure(
+            "[{'name': 'train', 'command': 'true', 'setup': ['module load singularity']}]",
+            extra="RUNTIME_MODE = 'singularity'\n"
+            "SINGULARITY_IMAGE_PATH = '/cluster-only/not-present-locally.sif'\n",
+        )
+        for command in ("validate", "render", "stage", "run"):
+            with self.subTest(command=command):
+                extra = ("--all", "--dry-run") if command in {"stage", "run"} else ()
+                result = self.invoke(command, "--config", str(self.config), *extra, "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(json.loads(result.stdout)["ok"])
+                self.assertFalse(marker.exists())
+                self.assertFalse((self.root / "slurm_output").exists())
 
     def test_doctor_ssh_success_has_one_json_result(self) -> None:
         result = self.invoke("doctor", "--cluster-login", "local-test", "--ssh", "--json")

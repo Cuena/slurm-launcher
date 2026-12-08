@@ -39,7 +39,7 @@ class TestDownloads(TestCase):
     def tracking(self, jobs: list[dict[str, object]]) -> Path:
         return write_tracking_file(
             self.root / "jobs.json",
-            {"cluster_login": "fixture", "job_folder": "run",
+            {"cluster_login": "fixture", "run_id": "run",
              "remote_workdir": str(self.remote), "jobs": jobs},
         )
 

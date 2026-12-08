@@ -25,7 +25,7 @@ class TestArtifactDiscovery(TestCase):
                 {
                     "cluster_login": "user@cluster",
                     "remote_workdir": "/work/project",
-                    "job_folder": "run_20250101_120000",
+                    "run_id": "run_20250101_120000",
                     "artifact_paths": ["outputs"],
                     "jobs": [
                         {"job_name": "train", "job_id": "12345",
@@ -54,7 +54,7 @@ class TestArtifactDiscovery(TestCase):
                 {
                     "cluster_login": "user@cluster",
                     "remote_workdir": "/work/project",
-                    "job_folder": "run",
+                    "run_id": "run",
                     "artifact_paths": ["outputs"],
                     "jobs": [
                         {"job_name": "train", "job_id": "1"},
@@ -72,7 +72,7 @@ class TestArtifactDiscovery(TestCase):
                 Path(tmp) / "jobs.json",
                 {
                     "cluster_login": "",
-                    "job_folder": "run",
+                    "run_id": "run",
                     "remote_workdir": "/work/project",
                     "jobs": [
                         {
@@ -111,7 +111,7 @@ class TestArtifactDiscovery(TestCase):
                 root / "jobs.json",
                 {
                     "cluster_login": "fixture",
-                    "job_folder": "run",
+                    "run_id": "run",
                     "remote_workdir": tmp,
                     "jobs": [{
                         "job_name": "train", "job_id": "1",

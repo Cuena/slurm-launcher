@@ -113,6 +113,7 @@ class JobToolsTests(unittest.TestCase):
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "jobs.json").write_text(
             json.dumps({
+                "run_id": "run_001",
                 "cluster_login": cluster,
                 "runtime_mode": "singularity",
                 "singularity_image_path": "/cluster-a/train.sif",
@@ -287,6 +288,21 @@ class JobToolsTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(payload["launcher"]["runtime_kind"], "singularity")
         self.assertEqual(payload["launcher"]["entry_command"], "python train.py")
+
+    def test_runtime_fields_without_explicit_metadata_do_not_attribute_job(self) -> None:
+        self._tracking("cluster-b", remote_sbatch="/old run/train.sbatch")
+        tracking = self.root / "slurm_output/run_001/jobs.json"
+        data = json.loads(tracking.read_text())
+        del data["jobs"][0]["launcher"]
+        tracking.write_text(json.dumps(data))
+        self._scontrol(
+            "JobId=123 JobName=train JobState=RUNNING Command=/old run/train.sbatch"
+        )
+
+        rc, payload = self._show()
+
+        self.assertEqual(rc, 0)
+        self.assertNotIn("launcher", payload)
 
     def test_narrow_accounting_fallback_survives_unsupported_wide_fields(self) -> None:
         self._scontrol(error="Invalid job id specified", rc=1)

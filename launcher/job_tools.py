@@ -238,15 +238,6 @@ def _launcher_info_from_tracking(
                 parsed = _launcher_info_from_payload(job.launcher)
                 if parsed is not None:
                     return parsed
-            runtime_artifact = _normalized_text(
-                payload.singularity_image_path
-            ) or _normalized_text(payload.venv_python_executable)
-            return LauncherInfo(
-                managed=True,
-                runtime_kind=_normalized_text(payload.runtime_mode),
-                runtime_artifact=runtime_artifact,
-                entry_command=None,
-            )
     return None
 
 

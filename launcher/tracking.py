@@ -38,20 +38,16 @@ class TrackingPayload:
     cluster_login: str
     ssh_config_file: str | None
     ssh_options: list[str]
-    job_folder: str
+    run_id: str
     remote_workdir: str | None
     remote_logdir: str | None
     remote_slurm_output_dir: str | None
     remote_slurm_dashboard_log_archive_dir: str | None
     remote_slurm_dashboard_log_view_dir: str | None
-    runtime_mode: str | None
-    venv_python_executable: str | None
-    singularity_image_path: str | None
     artifact_paths: list[str]
     sync_symlinks: str | None
     rsync_login: str = ""
     jobs: list[JobRecord] = field(default_factory=list)
-    run_id: str | None = None
 
     def filter_jobs(
         self,
@@ -68,37 +64,53 @@ class TrackingPayload:
         ]
 
 
-def resolve_tracking_file(path_arg: str | None) -> Path | None:
+def resolve_tracking_file(path_arg: str | None) -> Path:
+    """Resolve a current run without importing config or loading its frozen plan."""
     if path_arg and path_arg != "latest":
         candidate = Path(path_arg).expanduser()
         if candidate.is_dir():
             candidate /= "jobs.json"
         elif len(candidate.parts) == 1 and candidate.suffix != ".json":
             candidate = Path("slurm_output") / candidate / "jobs.json"
-        return candidate if candidate.is_file() else None
-
-    latest = Path("slurm_output/latest_jobs.json")
-    if latest.is_file():
-        return latest
-    candidates = sorted(
-        Path("slurm_output").glob("*/jobs.json"),
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )
-    return candidates[0] if candidates else None
+    else:
+        pointer_path = Path("slurm_output/latest_run.json")
+        try:
+            pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise TrackingError(
+                f"Cannot read latest run pointer {pointer_path}: {exc}. "
+                "Stage a run or pass --run ID or PATH."
+            ) from exc
+        target = pointer.get("tracking_file") if isinstance(pointer, dict) else None
+        if (
+            not isinstance(target, str)
+            or "\x00" in target
+            or len(Path(target).parts) != 2
+            or Path(target).is_absolute()
+            or Path(target).parts[0] in {".", ".."}
+            or Path(target).name != "jobs.json"
+        ):
+            raise TrackingError(
+                f"Invalid latest run pointer {pointer_path}: expected "
+                "'tracking_file' naming <run-directory>/jobs.json."
+            )
+        candidate = pointer_path.parent / target
+        try:
+            contained = candidate.resolve().is_relative_to(pointer_path.parent.resolve())
+        except (OSError, RuntimeError) as exc:
+            raise TrackingError(
+                f"Cannot resolve latest run pointer {pointer_path}: {exc}"
+            ) from exc
+        if not contained:
+            raise TrackingError(
+                f"Invalid latest run pointer {pointer_path}: target escapes slurm_output."
+            )
+    load_tracking_payload(candidate)
+    return candidate
 
 
 def resolve_run_directory(path_arg: str | None) -> Path:
-    tracking_file = resolve_tracking_file(path_arg)
-    if tracking_file is None:
-        raise TrackingError("Run not found. Stage first, then pass --run ID or PATH.")
-    if tracking_file.name == "latest_jobs.json":
-        payload = load_tracking_payload(tracking_file)
-        run_id = payload.run_id or payload.job_folder
-        if not run_id or Path(run_id).name != run_id or run_id in {".", ".."}:
-            raise TrackingError("Invalid run ID in latest tracking file.")
-        return tracking_file.parent / run_id
-    return tracking_file.parent
+    return resolve_tracking_file(path_arg).parent
 
 
 def atomic_write(path: Path, content: str) -> None:
@@ -136,13 +148,14 @@ def _str_or_none(value: object) -> str | None:
     return text or None
 
 
-def _str_list(value: object) -> list[str]:
-    if isinstance(value, list):
-        return [str(item) for item in value if str(item).strip()]
+def _str_list(value: object, field_name: str) -> list[str]:
     if value is None:
         return []
-    text = str(value).strip()
-    return [text] if text else []
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) for item in value
+    ):
+        raise TrackingError(f"Invalid '{field_name}' field: expected a list of strings.")
+    return [item for item in value if item.strip()]
 
 
 def _parse_job_record(raw: object) -> JobRecord | None:
@@ -163,8 +176,8 @@ def _parse_job_record(raw: object) -> JobRecord | None:
         remote_sbatch=_str_or_none(raw.get("remote_sbatch")),
         submitted_at=_str_or_none(raw.get("submitted_at")),
         launcher=launcher,
-        artifacts=_str_list(raw.get("artifacts")),
-        requires=_str_list(raw.get("requires")),
+        artifacts=_str_list(raw.get("artifacts"), "artifacts"),
+        requires=_str_list(raw.get("requires"), "requires"),
         state=_str_or_none(raw.get("state")),
         array_spec=_str_or_none(raw.get("array_spec")),
     )
@@ -177,11 +190,28 @@ def load_tracking_payload(path: Path) -> TrackingPayload:
     """
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise TrackingError(f"Cannot read tracking file {path}: {exc}") from exc
 
     if not isinstance(raw, dict):
         raise TrackingError(f"Invalid tracking file format: {path}")
+    if "job_folder" in raw:
+        raise TrackingError(
+            f"Unsupported tracking file {path}: obsolete 'job_folder' field. "
+            "Stage a new run with this launcher."
+        )
+
+    run_id = raw.get("run_id")
+    if (
+        not isinstance(run_id, str)
+        or not run_id.strip()
+        or Path(run_id).name != run_id
+        or run_id in {".", ".."}
+    ):
+        raise TrackingError(
+            f"Unsupported or incomplete tracking file {path}: missing or invalid "
+            "'run_id'. Stage a new run with this launcher."
+        )
 
     cluster_login = _str_or_none(raw.get("cluster_login")) or ""
 
@@ -196,10 +226,8 @@ def load_tracking_payload(path: Path) -> TrackingPayload:
         created_at=_str_or_none(raw.get("created_at")),
         cluster_login=cluster_login,
         ssh_config_file=_str_or_none(raw.get("ssh_config_file")),
-        ssh_options=_str_list(raw.get("ssh_options")),
-        job_folder=str(
-            raw.get("job_folder", "unknown_job_folder") or "unknown_job_folder"
-        ),
+        ssh_options=_str_list(raw.get("ssh_options"), "ssh_options"),
+        run_id=run_id,
         remote_workdir=_str_or_none(raw.get("remote_workdir")),
         remote_logdir=_str_or_none(raw.get("remote_logdir")),
         remote_slurm_output_dir=_str_or_none(raw.get("remote_slurm_output_dir")),
@@ -209,29 +237,17 @@ def load_tracking_payload(path: Path) -> TrackingPayload:
         remote_slurm_dashboard_log_view_dir=_str_or_none(
             raw.get("remote_slurm_dashboard_log_view_dir")
         ),
-        runtime_mode=_str_or_none(raw.get("runtime_mode")),
-        venv_python_executable=_str_or_none(raw.get("venv_python_executable")),
-        singularity_image_path=_str_or_none(raw.get("singularity_image_path")),
-        artifact_paths=_str_list(raw.get("artifact_paths")),
+        artifact_paths=_str_list(raw.get("artifact_paths"), "artifact_paths"),
         sync_symlinks=_str_or_none(raw.get("sync_symlinks")),
         rsync_login=_str_or_none(raw.get("rsync_login")) or cluster_login,
         jobs=jobs,
-        run_id=_str_or_none(raw.get("run_id")),
     )
 
 
 def all_tracking_files() -> list[Path]:
-    """Return all known tracking files, most recent first."""
-    tracking_root = Path("slurm_output")
-    files: list[Path] = []
-    latest = tracking_root / "latest_jobs.json"
-    if latest.exists():
-        files.append(latest)
-    files.extend(
-        sorted(
-            tracking_root.glob("*/jobs.json"),
-            key=lambda path: path.stat().st_mtime,
-            reverse=True,
-        )
+    """Return per-run tracking files for explicit launcher metadata discovery."""
+    return sorted(
+        Path("slurm_output").glob("*/jobs.json"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
     )
-    return files

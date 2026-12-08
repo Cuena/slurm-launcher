@@ -38,7 +38,7 @@ def add_download_logs_args(parser: argparse.ArgumentParser) -> None:
         "--output-dir",
         help=(
             "Local destination directory. "
-            "Default: slurm_output/downloaded_logs/<job_folder>/"
+            "Default: slurm_output/downloaded_logs/<run_id>/"
         ),
     )
     parser.add_argument(
@@ -122,22 +122,15 @@ def _emit_json_error(message: str, **extra: object) -> int:
 
 def run_download_logs(args: argparse.Namespace) -> int:
     json_output = bool(getattr(args, "json", False))
-    tracking_path = resolve_tracking_file(args.tracking_file)
-    if tracking_path is None:
-        message = (
-            "No tracking file found. "
-            "Run a submission first or pass --run ID or a tracking path."
-        )
-        if json_output:
-            return _emit_json_error(message, tracking_file=args.tracking_file)
-        print(f"ERROR: {message}", file=sys.stderr)
-        return 1
-
+    tracking_path = None
     try:
+        tracking_path = resolve_tracking_file(args.tracking_file)
         payload = load_tracking_payload(tracking_path)
     except TrackingError as exc:
         if json_output:
-            return _emit_json_error(str(exc), tracking_file=str(tracking_path))
+            return _emit_json_error(
+                str(exc), tracking_file=str(tracking_path or args.tracking_file)
+            )
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
@@ -164,7 +157,7 @@ def run_download_logs(args: argparse.Namespace) -> int:
                 if args.output_dir
                 else Path("slurm_output")
                 / "downloaded_logs"
-                / destination_component(payload.job_folder, "tracked job folder")
+                / destination_component(payload.run_id, "run ID")
             )
             entries = [
                 _download_entry(

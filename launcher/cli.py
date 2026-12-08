@@ -188,8 +188,7 @@ def _add_config_args(parser: argparse.ArgumentParser) -> None:
         "--config",
         help=(
             "Path to the launcher configuration module. "
-            "Default search order: .slurm/remote_launcher_config.mn5.py, "
-            "then remote_launcher_config.py."
+            "Default: .slurm/remote_launcher_config.mn5.py."
         ),
     )
     parser.add_argument(
@@ -500,14 +499,21 @@ def do_init(args: argparse.Namespace) -> int:
             f"{example_path.name} keeps template defaults for reference.",
             style="dim",
         )
-    console.print("Added .slurm/*.py to .gitignore", style="green")
-    console.print("Added !.slurm/*.example.py to .gitignore", style="green")
-    if answers is None and not interactive:
-        console.print(
-            "Non-interactive mode used; please edit the config.", style="yellow"
-        )
-    else:
-        console.print("Please review and adjust values as needed.", style="yellow")
+    console.print(
+        "Updated .gitignore for private configs, dotenv secrets, caches, and "
+        "launcher output; shareable examples remain visible.",
+        style="green",
+    )
+    console.print(
+        "Review cluster/account paths, runtime, and JOBS before launching. "
+        "Replace sample scripts and data paths with real project inputs.",
+        style="yellow",
+    )
+    console.print(
+        "Validate and preview first. To check staged inputs, use stage, then "
+        "preflight, then submit; run does not run preflight automatically.",
+        style="dim",
+    )
     return 0
 
 
@@ -712,7 +718,7 @@ def do_validate(args: argparse.Namespace) -> int:
     summary.add_row("Cluster", settings.cluster_login)
     summary.add_row("Workspace", settings.workspace_mode)
     summary.add_row("Runtime mode", settings.runtime_mode)
-    summary.add_row("Job folder", remote_paths.job_folder)
+    summary.add_row("Run ID", remote_paths.job_folder)
     summary.add_row("Remote workdir", remote_paths.workdir)
     summary.add_row("Remote logdir", remote_paths.logdir)
     summary.add_row("Remote slurm_output", remote_paths.slurm_output_dir)
@@ -824,7 +830,7 @@ def do_render(args: argparse.Namespace) -> int:
                     f"[bold]Cluster:[/bold] {settings.cluster_login}",
                     f"[bold]Workspace:[/bold] {settings.workspace_mode}",
                     f"[bold]Runtime:[/bold] {settings.runtime_mode}",
-                    f"[bold]Job folder:[/bold] {remote_paths.job_folder}",
+                    f"[bold]Run ID:[/bold] {remote_paths.job_folder}",
                 ]
             ),
             title="Render",

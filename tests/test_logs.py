@@ -257,6 +257,7 @@ class LogsCommandTests(unittest.TestCase):
                 script.chmod(0o700)
             tracking = root / "jobs.json"
             tracking.write_text(json.dumps({
+                "run_id": "run",
                 "cluster_login": "user@loopback",
                 "ssh_config_file": str(root / "ssh-config"),
                 "ssh_options": ["-o", "BatchMode=yes"],
@@ -298,6 +299,7 @@ class LogsCommandTests(unittest.TestCase):
             tracking.write_text(
                 json.dumps(
                     {
+                        "run_id": "run",
                         "cluster_login": "user@cluster",
                         "ssh_config_file": "/custom/ssh",
                         "ssh_options": ["-o", "BatchMode=yes"],

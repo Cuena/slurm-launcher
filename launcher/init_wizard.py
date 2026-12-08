@@ -222,8 +222,15 @@ def run_init_wizard(*, cwd: Path, template_path: Path) -> tuple[InitAnswers, str
     console.print()
     console.rule("[bold cyan]slurm-launcher init[/bold cyan]")
     console.print(
-        "Interactive setup for `.slurm/remote_launcher_config.mn5.py`.",
+        "Configure connection, workspace and runtime settings in "
+        "`.slurm/remote_launcher_config.mn5.py`.",
         style="dim",
+    )
+    console.print(
+        "The example JOBS still need your scripts, data and scheduler settings. "
+        "Setup does not test access or provision remote dependencies; "
+        "run preflight explicitly after staging.",
+        style="yellow",
     )
 
     _print_section("Project and Cluster")
@@ -231,8 +238,16 @@ def run_init_wizard(*, cwd: Path, template_path: Path) -> tuple[InitAnswers, str
     project_name = _prompt("Project name", default=inferred_project_name)
     project_name = _normalize_project_name(project_name)
 
-    cluster_login = _prompt("Cluster login (user@host)", default="your_user@mn5.bsc.es")
+    cluster_login = _prompt(
+        "Cluster SSH login (user@host; also used for rsync by default)",
+        default="your_user@alogin1.bsc.es",
+    )
     cluster_user = _cluster_user_from_login(cluster_login)
+    console.print(
+        "For a dedicated transfer host, set RSYNC_LOGIN in the generated config "
+        "to an endpoint that shares the same remote workspace.",
+        style="dim",
+    )
     mn5_account = _prompt("MN5_ACCOUNT (slurm account)", default="your_mn5_account")
 
     _print_section("Workspace Mode")
@@ -382,4 +397,7 @@ def init_config(
         _ensure_gitignore_line(cwd, dest_path.name)
     _ensure_gitignore_line(cwd, "__pycache__/")
     _ensure_gitignore_line(cwd, "slurm_output/")
+    _ensure_gitignore_line(cwd, ".env")
+    _ensure_gitignore_line(cwd, ".env.*")
+    _ensure_gitignore_line(cwd, "!.env.example")
     return dest_path, answers

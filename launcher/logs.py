@@ -255,8 +255,6 @@ def _initial_state(args: argparse.Namespace, cluster_context) -> dict[str, Any]:
                 "Tracked logs use the SSH settings saved in the run; omit --config and --cluster-login."
             )
         tracking_path = resolve_tracking_file(args.run)
-        if tracking_path is None:
-            raise ValueError("No tracking file found for the requested run.")
         tracking = load_tracking_payload(tracking_path)
         tracking_file = str(tracking_path.resolve())
         context = {

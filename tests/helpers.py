@@ -10,6 +10,7 @@ from launcher.core import LauncherSettings
 
 
 def write_tracking_file(path: Path, data: dict) -> Path:
+    data = {"run_id": path.parent.name, **data}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data) + "\n", encoding="utf-8")
     return path

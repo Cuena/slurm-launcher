@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,17 +66,34 @@ class CommandContractTests(unittest.TestCase):
             root = Path(temporary)
             cluster = LocalScheduler(root)
             singularity = cluster.bin / "singularity"
-            singularity.write_text('#!/bin/bash\nshift 2\nexport CONTAINER_SCOPE=container\nexec "$@"\n')
+            singularity.write_text(
+                '#!/bin/bash\n'
+                'case "$1" in\n'
+                '  --version) printf "singularity fixture\\n"; exit 0 ;;\n'
+                '  inspect) printf "Bootstrap: fixture\\n"; exit 0 ;;\n'
+                '  exec) shift 2 ;;\n'
+                '  *) exit 98 ;;\n'
+                'esac\n'
+                'export CONTAINER_SCOPE=container\nexec "$@"\n'
+            )
             singularity.chmod(0o755)
             probe = cluster.bin / "probe"
             probe.write_text(
                 f"#!{sys.executable}\nimport os, sys\n"
                 "payload = sys.stdin.read() if sys.argv[1] == 'piped' else ''\n"
-                "print(':'.join([sys.argv[1], os.environ.get('CONTAINER_SCOPE', 'host'), os.environ.get('MODE', ''), payload]))\n"
+                "with open(os.environ['PROBE_RESULTS'], 'a') as output:\n"
+                "    output.write(':'.join([sys.argv[1], os.environ.get('CONTAINER_SCOPE', 'host'), os.environ.get('MODE', ''), payload]) + '\\n')\n"
             )
             probe.chmod(0o755)
+            image = root / "image' name.sif"
+            image.write_bytes(b"container image fixture\n")
+            helper = root / ".slurm_run/record_image.sh"
+            helper.parent.mkdir()
+            shutil.copyfile(Path(__file__).resolve().parents[1] / "launcher/templates/record_image.sh", helper)
+            application_output = root / "application-output"
+            cluster.environment["PROBE_RESULTS"] = str(application_output)
             settings = make_settings(
-                runtime_mode="singularity", singularity_image_path=str(root / "image' name.sif")
+                runtime_mode="singularity", singularity_image_path=str(image)
             )
             script = build_job_script(
                 JobSpec(name="train", command="MODE=train probe first && probe second && printf payload | probe piped"),
@@ -83,7 +101,7 @@ class CommandContractTests(unittest.TestCase):
             )
             result = subprocess.run(["bash", "-s"], input=script, text=True, capture_output=True, env=cluster.environment)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), ["first:container:train:", "second:container::", "piped:container::payload"])
+            self.assertEqual(application_output.read_text().splitlines(), ["first:container:train:", "second:container::", "piped:container::payload"])
 
     def test_apostrophe_path_activates_real_virtualenv(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

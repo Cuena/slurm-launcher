@@ -38,7 +38,7 @@ For direct inspection, use `--cluster-login <alias-or-user@host>` when needed.
 
 Arrays expose task states; `array_complete` requires exact saved membership, known
 states, and a successful queue probe. Only all-successful complete arrays are `DONE`.
-Direct/legacy arrays may remain `UNKNOWN` despite completed visible tasks.
+Directly inspected arrays may remain `UNKNOWN` despite completed visible tasks.
 Check task failures rather than trusting a parent accounting row.
 
 ## Navigate logs without repeated tails
@@ -78,7 +78,8 @@ Execution requires `--only`, a nonempty configured `RUN_JOBS`, or explicit `--al
 Bare `slurm-launcher` shows help and never submits. Save the returned run ID and tracking path.
 A project with an existing sbatch script can use `sbatch scripts/train.sbatch`.
 
-Split staging from submission only when useful:
+Use split staging/submission when prerequisites must be checked. Neither `run` nor
+`submit` automatically invokes preflight:
 
 ```bash
 slurm-launcher stage --only train --json
@@ -86,10 +87,12 @@ slurm-launcher preflight --run <run-id> --json
 slurm-launcher submit --run <run-id> --json
 ```
 
-Submit/preflight use the frozen plan, not current config. Restage changed definitions
-or version-1/2 plans. Relocated/renamed bundles save in the selected directory.
-Fixed workspaces are mutable; use per-run directories for overlapping experiments
-and keep large data/caches shared.
+Submit/preflight use the frozen plan, not current config. Restage changed definitions.
+Only current tracking and plan formats are supported. `latest_run.json` points to
+the canonical per-run `jobs.json`; do not use old state files or guess by directory time.
+Relocated/renamed bundles save in the selected directory.
+Fixed workspaces are mutable. Per-run directories separate runs, but jobs in one run
+share a writable workspace; give them distinct outputs and avoid shared-input mutation.
 
 ## Recover safely
 
@@ -111,6 +114,42 @@ Live staging writes remote files; `prepare()` can write project-local generated 
 Python configs are trusted executable code, including during validate/render/dry-run;
 those commands skip the preparation hook, not arbitrary import-time side effects.
 
+Initialization is a template, not a working experiment. Adapt cluster/account paths,
+runtime and job scripts/data. `RSYNC_LOGIN = None` uses `CLUSTER_LOGIN`; set a separate
+transfer endpoint only when required. Project lookup uses
+`.slurm/remote_launcher_config.mn5.py`; other names require explicit `--config`.
+
+Git ignores do not control rsync. Private launcher configs and dotenv secrets are
+excluded by default, not every possible secret or custom config filename. Review
+`EXTRA_RSYNC_EXCLUDES`. Shareable examples are not private. Treat saved plans/tracking
+as private: they include resolved environment values and SSH/path context.
+
+Singularity does not need to be installed locally. Generated Singularity jobs hash
+the file-based image once after remote host setup/module loading, before execution,
+and log its path, SHA-256, runtime version and `inspect -d` definition. Optional
+`SINGULARITY_IMAGE_SHA256` defaults to `None` (no wizard prompt); a supplied expected
+digest blocks execution on mismatch. Obtain expected digests on the HPC system.
+Local validation/render/dry-run/stage do not inspect or hash images or invoke local
+Singularity. Explicit `validate --ssh --check-remote-paths` still probes remote paths.
+Every real stage/run/sbatch ships `.slurm_run/record_image.sh` as a text file.
+Handwritten sbatch scripts remain unchanged and must opt in after module setup:
+source `"$SLURM_SUBMIT_DIR/.slurm_run/record_image.sh"`, then call
+`record_image "$IMAGE" [EXPECTED_SHA256]` separately for each image, checking failure
+with `|| exit $?` (omit the bracketed argument when no expected digest is required).
+For non-Slurm manual use, source `.slurm_run/record_image.sh` from the staged root.
+This is a sourceable Bash helper, not a command on `PATH`; no image inference occurs.
+Hash/read/check failures must stop the caller; version/definition failures warn
+without blocking execution. Definitions may be sensitive; protect stdout/stderr logs.
+See the README for a complete sbatch example; sandbox directories are unsupported.
+
+For reproducibility, preserve source, resolved scientific config, dependency locks
+or original images with checksums, dataset/checkpoint versions and hashes, seeds,
+runtime/hardware details, expected metrics/tolerances, and outputs. Image identity
+in job logs does not archive the image. Clean Git and script hashes do not preserve
+external inputs automatically. Preflight checks existence, not input integrity.
+Have colleagues stage a new run from preserved inputs, not replay an acknowledged run.
+
+
 Use `artifacts list` for declarations, `artifacts check` for existence, and
 `artifacts download` or `download-logs` only when the user requested a local copy.
 `summary --run <id> --json` is read-only and needs no project config.
@@ -124,6 +163,6 @@ do not exhaust unsuitable launcher commands first. Destructive actions need expl
 ## Reference
 
 Use `<command> --help` for exact flags, defaults, and examples, especially after an upgrade.
-The README documents configuration and migration. Do not invent wrappers or preserve
-removed command spellings. This file is the canonical operator skill; install it by
-symlink or copy from this repository rather than maintaining a separate command catalog.
+The README documents onboarding, configuration and reproducibility boundaries. This
+file is the canonical operator skill; install it by symlink or copy from this
+repository rather than maintaining a separate command catalog.

@@ -22,6 +22,10 @@ from . import transport
 
 DEFAULT_RSYNC_EXCLUDES = [
     ".git/",
+    "/.slurm/*.py",
+    "remote_launcher_config*.py",
+    ".env",
+    ".env.*",
     "__pycache__/",
     "*.pyc",
     "*.pyo",
@@ -36,7 +40,6 @@ DEFAULT_RSYNC_EXCLUDES = [
     ".idea/",
     ".vscode/",
     "slurm_output/",
-    "slurm/",
     "outputs/",
     "logs/",
 ]
@@ -115,6 +118,7 @@ class LauncherSettings:
     require_clean_git: bool
     sync_symlinks: str
     rsync_login: str | None = None
+    singularity_image_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -287,7 +291,6 @@ def sync_project(
         quiet=quiet,
     )
 
-    excludes = DEFAULT_RSYNC_EXCLUDES + settings.extra_rsync_excludes
     destination = (
         f"{settings.rsync_login or settings.cluster_login}:{remote_paths.workdir}/"
     )
@@ -302,7 +305,16 @@ def sync_project(
         cmd.append("--copy-links")
     if dry_run:
         cmd.append("--dry-run")
-    for pattern in excludes:
+    # First-match filters: explicit project exclusions override public examples.
+    for pattern in settings.extra_rsync_excludes:
+        cmd.extend(["--exclude", pattern])
+    for pattern in (
+        "/.slurm/*.example.py",
+        "remote_launcher_config*.example.py",
+        ".env.example",
+    ):
+        cmd.extend(["--include", pattern])
+    for pattern in DEFAULT_RSYNC_EXCLUDES:
         cmd.extend(["--exclude", pattern])
     cmd.extend(settings.extra_rsync_args)
     cmd.extend([f"{settings.project_root}/", destination])
@@ -352,6 +364,17 @@ def build_job_script(
             ]
         )
     lines.extend(job.setup)
+    if settings.runtime_mode == "singularity":
+        helper = f"{remote_paths.workdir.rstrip('/')}/.slurm_run/record_image.sh"
+        image_args = ["record_image", settings.singularity_image_path or ""]
+        if settings.singularity_image_sha256 is not None:
+            image_args.append(settings.singularity_image_sha256)
+        lines.extend(
+            [
+                f"source {shlex.quote(helper)} || exit $?",
+                f"{shlex.join(image_args)} || exit $?",
+            ]
+        )
     lines.append(render_runtime_command(job, settings))
     return "\n".join(lines).rstrip() + "\n"
 
@@ -716,11 +739,15 @@ def write_job_tracking_file(
     run_dir: Path | None = None,
 ) -> Path:
     """Atomically merge progress without dropping earlier acknowledgments."""
-    from .tracking import atomic_write_json
+    from .tracking import atomic_write_json, load_tracking_payload
 
     root = settings.project_root / "slurm_output"
     selected_run_dir = run_dir or root / remote_paths.job_folder
     output_path = selected_run_dir / "jobs.json"
+    if output_path.exists():
+        tracked = load_tracking_payload(output_path)
+        if tracked.run_id != remote_paths.job_folder:
+            raise ValueError("Tracking run ID does not match the frozen plan.")
     payload = (
         json.loads(output_path.read_text())
         if output_path.exists()
@@ -731,15 +758,11 @@ def write_job_tracking_file(
             "rsync_login": settings.rsync_login or settings.cluster_login,
             "ssh_config_file": settings.ssh_config_file,
             "ssh_options": settings.ssh_options,
-            "job_folder": remote_paths.job_folder,
             "remote_workdir": remote_paths.workdir,
             "remote_logdir": remote_paths.logdir,
             "remote_slurm_output_dir": remote_paths.slurm_output_dir,
             "remote_slurm_dashboard_log_archive_dir": settings.remote_slurm_dashboard_log_archive_dir,
             "remote_slurm_dashboard_log_view_dir": settings.remote_slurm_dashboard_log_view_dir,
-            "runtime_mode": settings.runtime_mode,
-            "venv_python_executable": settings.venv_python_executable,
-            "singularity_image_path": settings.singularity_image_path,
             "artifact_paths": settings.artifact_paths,
             "sync_symlinks": settings.sync_symlinks,
             "workspace_mode": settings.workspace_mode,
@@ -762,7 +785,10 @@ def write_job_tracking_file(
     payload["jobs"] = list(records.values())
     atomic_write_json(output_path, payload)
     if selected_run_dir.parent.name == "slurm_output":
-        atomic_write_json(selected_run_dir.parent / "latest_jobs.json", payload)
+        atomic_write_json(
+            selected_run_dir.parent / "latest_run.json",
+            {"tracking_file": f"{selected_run_dir.name}/jobs.json"},
+        )
     return output_path
 
 
@@ -882,7 +908,7 @@ def build_source_metadata(
 ) -> dict[str, Any]:
     return {
         "created_at": source_state.captured_at,
-        "job_folder": remote_paths.job_folder,
+        "run_id": remote_paths.job_folder,
         "remote_workdir": remote_paths.workdir,
         "local_project_root": str(settings.project_root),
         "workspace_mode": settings.workspace_mode,
@@ -917,6 +943,11 @@ def format_source_metadata_command(
             f"cat > {shlex.quote(remote_path)} <<'SOURCE_METADATA_JSON'",
             metadata,
             "SOURCE_METADATA_JSON",
+            f"cat > {shlex.quote(remote_dir + '/record_image.sh')} <<'RECORD_IMAGE_SH'",
+            (Path(__file__).parent / "templates" / "record_image.sh").read_text(
+                encoding="utf-8"
+            ).rstrip(),
+            "RECORD_IMAGE_SH",
         ]
     )
     return transport.format_ssh_script_command(
@@ -934,18 +965,24 @@ def write_remote_source_metadata(
 ) -> list[str]:
     metadata = build_source_metadata(settings, remote_paths, source_state)
     remote_dir = f"{remote_paths.workdir.rstrip('/')}/.slurm_run"
-    remote_path = f"{remote_dir}/source.json"
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
-        json.dump(metadata, handle, indent=2)
-        handle.write("\n")
-        handle.flush()
+    with tempfile.TemporaryDirectory() as temporary:
+        source_dir = Path(temporary)
+        (source_dir / "source.json").write_text(
+            json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
+        )
+        (source_dir / "record_image.sh").write_text(
+            (Path(__file__).parent / "templates" / "record_image.sh").read_text(
+                encoding="utf-8"
+            ),
+            encoding="utf-8",
+        )
         command = [
             "rsync",
             "-az",
             "-e",
             transport.build_rsync_ssh_command(settings.ssh_config_file, settings.ssh_options),
-            handle.name,
-            f"{settings.rsync_login or settings.cluster_login}:{remote_path}",
+            f"{source_dir}/",
+            f"{settings.rsync_login or settings.cluster_login}:{remote_dir}/",
         ]
         ensure_remote_directories(settings, [remote_dir], dry_run=False, quiet=True)
         subprocess.run(command, check=True)

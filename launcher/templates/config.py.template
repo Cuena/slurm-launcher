@@ -1,4 +1,11 @@
-"""Configuration template for the remote SLURM launcher."""
+"""Project-specific launcher configuration: adapt the examples before submitting.
+
+The wizard fills connection, workspace and runtime settings only. It does not
+create the example scripts, provision remote software/data, or validate access.
+Replace JOBS with your commands and scheduler requests, then run `validate`,
+stage the project, and explicitly run `preflight` to check remote prerequisites.
+`run` does not automatically run preflight.
+"""
 
 from __future__ import annotations
 
@@ -15,8 +22,9 @@ LOCAL_ROOT = (
 )  # Folder synced to cluster
 
 CLUSTER_LOGIN = "your_user@alogin1.bsc.es"
-# Optional endpoint used only by rsync. Defaults to CLUSTER_LOGIN.
-RSYNC_LOGIN: str | None = "your_user@transfer1.bsc.es"
+# None uses CLUSTER_LOGIN. Set a real user@transfer-host only for a dedicated
+# endpoint that can access the same remote workspace as the cluster login.
+RSYNC_LOGIN: str | None = None
 # Optional SSH overrides for machine-specific issues.
 # SSH_CONFIG_FILE maps to: ssh -F <path>
 # SSH_OPTIONS are appended to every launcher-managed ssh invocation.
@@ -56,6 +64,9 @@ RUNTIME_MODE = "native"  # native | venv | singularity
 
 VENV_PYTHON_EXECUTABLE: str | None = None
 SINGULARITY_IMAGE_PATH: str | None = None
+# Optional expected file-image SHA-256; None logs identity without pinning.
+# Checked in the remote batch job after setup, not locally or during staging.
+SINGULARITY_IMAGE_SHA256: str | None = None
 SINGULARITY_EXEC_FLAGS: list[str] = []  # Example: ["--nv"]
 
 # ---------------------------------------------------------------------------
@@ -130,17 +141,20 @@ if MAIL_USER:
     DEFAULT_SBATCH["mail-type"] = MAIL_TYPE
     DEFAULT_SBATCH["mail-user"] = MAIL_USER
 
-EXTRA_RSYNC_EXCLUDES = [
-    "data/",
-    "outputs/",
-    "*.pt",
-    "*.pth",
-]
+# Staging excludes private .slurm/*.py and remote_launcher_config*.py files,
+# .env/.env.* secrets, caches and output directories by default. Shareable
+# *.example.py launcher configs and exact .env.example files remain included.
+# These are explicit rsync rules, not .gitignore rules. Add project-specific
+# secrets or large externally provisioned data here, but do not exclude inputs
+# required by your jobs. Explicit exclusions also apply to public examples.
+EXTRA_RSYNC_EXCLUDES: list[str] = []
 EXTRA_RSYNC_ARGS: list[str] = []
 
 # Optional default selection. If empty, launch with --only NAME or explicit --all.
 RUN_JOBS: list[str] = []
 
+# Illustrative commands only: these scripts/data are not supplied by init.
+# Replace/remove jobs to match your project, runtime, account and partition/QoS.
 JOBS = [
     # Explicit Python command (works well with Hydra/OmegaConf overrides).
     {
@@ -150,8 +164,8 @@ JOBS = [
         "sbatch": {},
         # Artifacts discovered by `artifacts list/download` for this job.
         "artifacts": ["outputs/train"],
-        # Remote paths the job expects (checked by `preflight`).
-        # Plain paths, globs, and symlinks are supported.
+        # Remote paths checked only when you explicitly run `preflight`.
+        # Plain paths, globs, and symlinks are supported; run does not check them.
         "requires": ["data/processed", "models/base.pt"],
     },
     # Explicit shell script command.

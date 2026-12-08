@@ -3,28 +3,10 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 from types import ModuleType
 from unittest import TestCase
 
-from launcher.config_utils import build_settings, configured_run_only
-
-
-class TestBuildSettings(TestCase):
-    def _minimal_config(self) -> ModuleType:
-        config = ModuleType("test_config")
-        config.CLUSTER_LOGIN = "user@cluster"
-        config.WORKSPACE_MODE = "fixed"
-        config.REMOTE_WORKSPACE_DIR = "/remote/project"
-        config.REMOTE_LOG_BASE_PATH = "/remote/logs"
-        return config
-
-    def test_removed_copy_spelling_is_rejected(self) -> None:
-        config = self._minimal_config()
-        config.SYNC_SYMLINKS = "copy"
-
-        with self.assertRaises(ValueError):
-            build_settings(config, Path("config.py"))
+from launcher.config_utils import configured_run_only
 
 
 class TestExplicitSelection(TestCase):
